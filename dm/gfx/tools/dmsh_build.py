@@ -469,15 +469,32 @@ def vertex_ab(key, code, ctl):
     {SPH offset, length from the SPH, ?} for A, then for B. The merge is what Ryujinx's TranslatorContext.Translate(VertexA) builds: A's instructions, each unconditional EXIT a branch to
     B's first instruction, then B's, under B's SPH with A's flags and input / output maps ORed in and the larger local memory sizes. Measured on all 1,244 of the game's vertex shaders: A
     writes no generic output (so none of B's loads reads one of A's), A ends in two EXITs (one predicated on CC FCSM_TR, which Ryujinx never takes, left as it is) and a BRA to itself,
-    and neither part has an absolute or table jump, so moving B keeps every branch. → (code area with its 0x30 header, c1), c1 being what follows part B; None for any other vertex shader"""
+    and neither part has an absolute or table jump, so moving B keeps every branch. Assassin's Creed Revelations (The Ezio Collection, 460 of its 2,089 vertex shaders of
+    type 0) gives part A constants of its own: control +0x700 points past A at a 0x100-byte block (its words 0-2 set: 1/127 to unpack a position, 1.0, ...), and part B's header follows
+    that block instead of sitting at +0x700. One program has one c1, so the merged c1 holds both: A's block, and B's words (what follows B) laid over it where A's are zero; a word both
+    set to different values is refused (none of the 460 has one). → (code area with its 0x30 header, c1), c1 being what follows part B (with A's constants when it has some); None for
+    any other vertex shader"""
     if len(code) < 0x80 or len(ctl) < 0x760 or code[:4] != bytes.fromhex('78563412'): return None
     w0 = struct.unpack_from('<I', code, 0x30)[0]
     if w0 & 0x1f != 1 or (w0 >> 10) & 0xf != 0: return None
     a_sph, a_len, _, b_sph, b_len, _ = struct.unpack_from('<6I', ctl, 0x748)
     if not any((a_sph, a_len, b_sph, b_len)): return None   # one program of shader type 0, no part B: translated as it is (Ryujinx reads type 0 as a vertex shader)
     bw0 =struct.unpack_from('<I', code, b_sph)[0] if 0x80 <= b_sph <= len(code) - 0x50 else 0
-    if a_sph != 0x30 or b_sph != struct.unpack_from('<I', ctl, 0x700)[0] + 0x30 or bw0 & 0x1f != 1 or (bw0 >> 10) & 0xf != 1 or (a_len - 0x50) % 32 or (b_len - 0x50) % 32 or b_sph + b_len > len(code):
-        sys.exit(f'[RED] {key}: vertex shader of shader type 0 without a VertexB part in the expected place (control +0x748 {a_sph:#x} {a_len:#x} {b_sph:#x} {b_len:#x})')
+    c1o = struct.unpack_from('<I', ctl, 0x700)[0]
+    a_c1 = b_sph - 0x30 - c1o   # the length of part A's own constants between +0x700 and B's header (0, or Revelations' 0x100)
+    if a_sph != 0x30 or a_c1 < 0 or a_c1 % 16 or a_sph + a_len > c1o or bw0 & 0x1f != 1 or (bw0 >> 10) & 0xf != 1 or (a_len - 0x50) % 32 or (b_len - 0x50) % 32 or b_sph + b_len > len(code):
+        sys.exit(f'[RED] {key}: vertex shader of shader type 0 without a VertexB part in the expected place (control +0x748 {a_sph:#x} {a_len:#x} {b_sph:#x} {b_len:#x}, +0x700 {c1o:#x})')
+    c1 = code[b_sph + b_len:]
+    if a_c1:   # one c1 for both parts: A's constants, B's words laid over A's zero words
+        a_words, b_words = code[c1o:c1o + a_c1], c1[:len(c1) & ~3]
+        merged = bytearray(max(len(a_words), len(b_words)))
+        merged[:len(a_words)] = a_words
+        for o in range(0, len(b_words), 4):
+            bw, aw = b_words[o:o + 4], bytes(merged[o:o + 4])
+            if bw == bytes(4): continue
+            if aw != bytes(4) and aw != bw: sys.exit(f'[RED] {key}: parts A and B of a vertex shader set c1 word {o // 4} to {aw.hex()} and {bw.hex()}')
+            merged[o:o + 4] = bw
+        c1 = bytes(merged) + c1[len(b_words):]
     sa, sb = list(struct.unpack_from('<20I', code, a_sph)), list(struct.unpack_from('<20I', code, b_sph))
     sph = [sb[0] | sa[0] & ~(0xf << 10)] + [max(sa[i] & 0xffffff, sb[i] & 0xffffff) | sb[i] & ~0xffffff for i in (1, 2, 3)] + [sb[4]] + [sa[i] | sb[i] for i in range(5, 20)]
     a = bytearray(code[a_sph + 0x50:a_sph + a_len]); b = code[b_sph + 0x50:b_sph + b_len]
@@ -486,7 +503,7 @@ def vertex_ab(key, code, ctl):
         ins = struct.unpack_from('<Q', a, o)[0]
         if ins >> 52 == 0xe30 and ins & 0x1f == 0xf:   # EXIT with CC T (any predicate) → BRA to part B, keeping the predicate and CC bits; the offset counts from the next instruction
             struct.pack_into('<Q', a, o, 0xe24 << 52 | ((len(a) - (o + 8)) & 0xffffff) << 20 | ins & 0xfffff)
-    return code[:0x30] + struct.pack('<20I', *sph) + bytes(a) + b, code[b_sph + b_len:]
+    return code[:0x30] + struct.pack('<20I', *sph) + bytes(a) + b, c1
 
 def early_fragment_tests(ctl, code):
     """Early fragment tests: control +0x718 of a pixel shader (the NVN driver's control accessor reads that byte beside the other fragment flags at +0x719..+0x71d, the same accessor in
