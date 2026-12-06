@@ -1377,6 +1377,55 @@ def ttdat_shaders(path, rel, ents, out):
             except ValueError as x: print(f'[RED] /{rel}/{e[0]}: {x}; not scanned', flush=True); continue
             scan_blob(d, f'/{rel}/{e[0]}', out)
 
+# Ubisoft's Scimitar .forge archives (scimitar.py), Assassin's Creed The Ezio Collection.
+SCIMITAR = 'Scimitar forge'   # job tag of a range of a forge's files (scimitar_jobs)
+def scimitar_jobs(files, parts=64):
+    """Every file of every Scimitar archive (found by its first bytes) in ranges of about equal length: Assassin's Creed II's 26 DataNX*.forge files, 6.5 GB, 15,000 files whose
+    sections are Oodle Leviathan chunks (decoded by oodle: the game's own decoder, or the ooz worker). → ([(path, rel, (SCIMITAR, files)), …], the forge paths)"""
+    import scimitar
+    forges = []
+    for p, r in files:
+        if not scimitar.is_forge(p): continue
+        try: forges.append((p, r, scimitar.files(p)))
+        except (ValueError, struct.error) as e: print(f'[RED] /{r}: the forge index cannot be read ({e}); scanned as one file', flush=True)
+    jobs, step = [], max(sum(e[2] for _, _, es in forges for e in es) / parts, 1)
+    for p, r, es in forges:
+        cur, size = [], 0
+        for e in es:
+            cur.append(e); size += e[2]
+            if size >= step: jobs.append((p, r, (SCIMITAR, tuple(cur)))); cur, size = [], 0
+        if cur: jobs.append((p, r, (SCIMITAR, tuple(cur))))
+    return jobs, {p for p, _, _ in forges}
+
+def adjacent_shaders(x, label, tag, out):
+    """Control sections in x each directly followed by its code area (control +0x704 bytes), at any offset: a program of one stage each (separable_pairs), labelled <label>#<tag>@<offset>.
+    A control section of a plausible length (0x760 to 0x880 bytes, as tfxo_shaders) not followed by its code area is left out → their offsets"""
+    lost = []
+    for m in re.finditer(re.escape(CTL_MAGIC), x):
+        c = m.start()
+        if c + 0x708 > len(x): continue
+        n, k = struct.unpack_from('<I', x, c + 0x20)[0], struct.unpack_from('<I', x, c + 0x704)[0]
+        if not 0x760 <= n <= 0x880: continue   # the magic in other data
+        ctl, code = x[c:c + n], x[c + n:c + n + k]
+        st = glslc_stage(ctl, code) if len(code) == k else None
+        if st and not check(label, st, ctl, code): out.append((f'{label}#{tag}@{c:#x}', st, ctl, code))
+        else: lost.append(c)
+    return lost
+
+def scimitar_shaders(path, rel, ents, out):
+    """A range of a forge's files (scimitar_jobs), each decoded (scimitar.read) and searched for control sections followed by their code areas (adjacent_shaders), as its material files hold
+    them; labels /<forge>/<file name>#SCIM@<offset in the decoded file>. Of the 551 shaders Assassin's Creed II drew in play (DM_NVN_SHDUMP), the forges hold 515; the rest are main's"""
+    from romfs import mmap
+    import scimitar
+    lost = []
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+        for e in ents:
+            label = f'/{rel}/{e[0] or f"{e[3]:08x}"}'
+            try: x = scimitar.read(d, e, oodle)
+            except ValueError as err: print(f'[RED] {label}: {err}; not scanned', flush=True); continue
+            lost += [f'{label}+{c:#x}' for c in adjacent_shaders(x, label, 'SCIM', out)]
+    if lost: print(f'[RED] /{rel}: {len(lost)} control section(s) not followed by their code area, left out (first: {lost[0]})', flush=True)
+
 # PEANUTS: Split Diablo III packages by byte range.
 D3CPK = b'D3CPK'   # job tag of a Diablo III package's byte range (d3cpk_jobs)
 def d3cpk_jobs(files, parts=64):
@@ -3752,7 +3801,7 @@ def pixel_input_cover(shaders):
     return cover
 
 # PEANUTS: Diablo III records contain one stage each.
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#NNDX', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#NNDX', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@', '#SCIM@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
@@ -4316,6 +4365,9 @@ def scan_file_in(args):
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and args[2][0] == TTDAT:   # PEANUTS: files of a TT Games DAT archive (ttdat_jobs)
         ttdat_shaders(path, rel, args[2][1], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == SCIMITAR:   # files of a Scimitar forge (scimitar_jobs)
+        scimitar_shaders(path, rel, args[2][1], found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == CPK:   # entries of a CRI CPK (cpk_jobs)
         cpk_shaders(path, rel, args[2], found)
@@ -5200,9 +5252,10 @@ def scan_jobs(files, want=None, mains=(), nros=()):
     pd_jobs, pdats = pdat_jobs(by_head)
     mv_jobs, mvgls = mvgl_jobs(by_head)   # PEANUTS: Digimon Story Time Stranger's 64-bit MVGL archives
     tt_jobs, tts = ttdat_jobs(by_head)   # PEANUTS: LEGO CITY UNDERCOVER's TT Games DAT archives
+    sc_jobs, scs = scimitar_jobs(by_head)   # Assassin's Creed The Ezio Collection's Scimitar forges
     # PEANUTS: Schedule package ranges alongside other split jobs.
-    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + d3_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + mv_jobs + tt_jobs   # PEANUTS: + mv_jobs, + tt_jobs
-    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in d3s and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in mvgls and p not in tts]   # PEANUTS: and mvgls, and tts
+    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + d3_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + mv_jobs + tt_jobs + sc_jobs   # PEANUTS: + mv_jobs, + tt_jobs, + sc_jobs
+    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in d3s and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in mvgls and p not in tts and p not in scs]   # PEANUTS: and mvgls, and tts, and scs
     if want is not None: big, files = [j for j in big if j[1] in want], [f for f in files if f[1] in want]
     return big, files
 
