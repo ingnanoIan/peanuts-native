@@ -3,6 +3,9 @@
 // Environment switches: DM_OPMODE=0 handheld / 1 console (default: the profile's op_mode, console unless set; console corresponds to the console-mode render profile); DM_LANG=language code (default en-US; a BCP-47 style tag such as fr-FR is mapped to the console's code, dm_lang_code; the iOS app sets it from the IPA's DMLanguage, main.m).
 #include "hle.h"
 #include <ctype.h>
+#include <unistd.h>   // _exit for a program that restarts itself (ExecuteProgram)
+#include <sys/stat.h>   // mkdir of another program's temp folder (ExecuteProgram)
+#include <errno.h>
 
 // The operation mode is runtime state (the front end can change it: iOS overheat downgrade switches to handheld): the single source is here, taken once from DM_OPMODE at startup, the environment variable is not read again afterwards
 #include <stdatomic.h>
@@ -109,14 +112,95 @@ HLE_FORCE("_ZN2nn2oe15EnableRecordingEv", "video recording switch; the host has 
 // Applet resource user ID (ARUID, the number am assigns to this process): the host has no am, and the SDK's own getter returns 0. SDK 20's OpenAudioRenderer (the CPU rendering + manual execution path, sdk+0x221730)
 //   aborts when it gets 0 (The Legend of Zelda: Breath of the Wild 1.9.0); SDK 16 did not check. Report a fixed non-zero ID, used only as an identifier
 HLE_FORCE("_ZN2nn6applet23GetAppletResourceUserIdEv", "applet resource user ID; the host returns a fixed non-zero value", uint64_t, h_applet_Aruid, void) { return 0x80; }
-// Launch parameter (present only when another program launched this one with one; returns bool): the host never passes one
-HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: none", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) { (void)buf; (void)n; if (out) *out = 0; return 0; }
+// A program that restarts itself with a parameter (ExecuteProgram of its own index, below) gets it back here at its next start, once.
+// Assassin's Creed The Ezio Collection: its launcher (program 0) restarts program 0 with "/launcher:off /gamesoundlanguage:… /gamemenulanguage:… /gamerewardsPurchased:…"
+// to start Assassin's Creed II, and pops that line at the next start. The file lives in the game's temp folder (DM_TEMP) and is removed once handed over.
+static int launch_param_path(char *b, size_t n) {
+    const char *t = getenv("DM_TEMP");
+    return t && *t && snprintf(b, n, "%s/launch_param.bin", t) < (int)n;
+}
+static void launch_param_log(const char *what, const uint8_t *p, size_t n) {
+    char text[256]; size_t k = 0;
+    for (size_t i = 0; p && i < n && k + 1 < sizeof text; i++) text[k++] = (p[i] >= 0x20 && p[i] < 0x7f) ? (char)p[i] : (p[i] ? '.' : ' ');
+    while (k && text[k - 1] == ' ') k--;
+    text[k] = 0;
+    LOG("oe launch parameter %s: %zu bytes \"%s\"", what, n, text);
+}
+// This program's index in its application (the low byte of its program ID: DM_PROGRAM_ID, else the profile's), and the temp folder of program `index`:
+// DM_TEMP is this program's (…/temp/<its title ID>); another program's is the folder beside it named for that program's title ID (made when missing)
+static uint64_t own_program_id(void) {
+    static uint64_t pid; if (!pid) { const char *e = getenv("DM_PROGRAM_ID"); pid = e && *e ? strtoull(e, NULL, 16) : DM_GAME_PROGRAM_ID; }
+    return pid;
+}
+static int own_program_index(void) { return (int)(own_program_id() & 0xFF); }
+static int program_temp(int index, char *b, size_t n) {
+    const char *t = getenv("DM_TEMP"); if (!t || !*t) return 0;
+    if (index == own_program_index()) return snprintf(b, n, "%s", t) < (int)n;
+    const char *slash = strrchr(t, '/'); if (!slash || slash == t) return 0;
+    uint64_t target = (own_program_id() & ~0xFFull) | (uint64_t)index;
+    int k = snprintf(b, n, "%.*s/%016llX", (int)(slash - t), t, (unsigned long long)target);
+    if (k <= 0 || k >= (int)n) return 0;
+    if (mkdir(b, 0777) && errno != EEXIST) return 0;
+    return 1;
+}
+// Launch parameter (present only when another program launched this one with one; returns bool): the one a self-restart left in DM_TEMP, else none
+HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: the one a self-restart left, else none", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) {
+    if (out) *out = 0;
+    char path[1024]; if (!launch_param_path(path, sizeof path)) return 0;
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    uint8_t tmp[4096]; size_t got = fread(tmp, 1, sizeof tmp, f); fclose(f);
+    remove(path);   // popped: the start after this one is a plain start again
+    size_t give = got < n ? got : n;
+    if (buf && give) memcpy(buf, tmp, give);
+    if (out) *out = give;
+    launch_param_log("popped", tmp, give);
+    return 1;
+}
 // Tears of the Kingdom (SDK 20.5.22): the index of the program that launched this one in a multi-program application. The SDK asks the applet proxy, which the host never opens
 // (null read in applet::GetPreviousProgramIndex right after the window setup); -1 = launched from the home menu
-HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: launched from HOME, -1", int, h_oe_PrevProgram, void) { return -1; }
+// -1, or the index another program of the application left when it started this one (ExecuteProgram below, previous_program in this program's temp folder), read once
+HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: the program that started this one (ExecuteProgram), else launched from HOME, -1", int, h_oe_PrevProgram, void) {
+    static _Atomic int prev = -2;
+    int v = atomic_load(&prev);
+    if (v != -2) return v;
+    v = -1;
+    char path[1024]; const char *t = getenv("DM_TEMP");
+    if (t && *t && snprintf(path, sizeof path, "%s/previous_program", t) < (int)sizeof path) {
+        FILE *f = fopen(path, "r");
+        if (f) { int k; if (fscanf(f, "%d", &k) == 1 && k >= 0 && k < 256) v = k; fclose(f); remove(path); }
+    }
+    int expect = -2; if (!atomic_compare_exchange_strong(&prev, &expect, v)) v = expect;
+    if (v >= 0) LOG("oe previous program index: %d (it started this program)", v);
+    return v;
+}
 // Launch another program of a multi-program application (Octopath Traveler 0 imports it); on hardware it does not return. The host has only this program: logged, and the game carries on
-HLE_FORCE_BIG("_ZN2nn2oe14ExecuteProgramEiPKvm", "launch another program of the application: the host runs only this one (logged)", void, h_oe_ExecProgram, int index, const void *param, size_t n) {   // PEANUTS: on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
-    (void)param; LOG("[RED] oe::ExecuteProgram(%d, %zu bytes of parameters): the host runs only this program; the game carries on", index, n);
+HLE_FORCE_BIG("_ZN2nn2oe14ExecuteProgramEiPKvm", "launch another program of the application: the launcher starts it where it can (Android), else the host runs only this one (logged)", void, h_oe_ExecProgram, int index, const void *param, size_t n) {   // PEANUTS: on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
+    // The console ends the process and starts program `index` of the application (this one again, or another: Assassin's Creed The Ezio Collection's
+    // launcher, program 0, starts Assassin's Creed II as program 0 again and Brotherhood as program 1). The host cannot be started twice in one process, so the game
+    // ends here and the launcher starts the program asked for: the parameter (TryPopLaunchParameter) and, for another program, this program's index
+    // (GetPreviousProgramIndex) go to that program's temp folder first, and the exit record says which program (ExitWatch.java: state=restart, program=<index>)
+    // Only where a launcher starts the game again (Android: NX_EXIT_RECORD, ExitWatch.java); elsewhere the game carries on as before
+    char dir[1024], path[1100]; FILE *f; const char *rec = getenv("NX_EXIT_RECORD");
+    if (rec && *rec && index >= 0 && index < 256 && n <= 4096 && program_temp(index, dir, sizeof dir) && snprintf(path, sizeof path, "%s/launch_param.bin", dir) < (int)sizeof path && (f = fopen(path, "wb"))) {
+        size_t w = param && n ? fwrite(param, 1, n, f) : 0;
+        int ok = fclose(f) == 0 && w == n, own = own_program_index();
+        launch_param_log("kept for the next start", param, n);
+        char prev[1100] = "";
+        if (ok && index != own) {
+            FILE *p;
+            if (snprintf(prev, sizeof prev, "%s/previous_program", dir) < (int)sizeof prev && (p = fopen(prev, "w"))) { fprintf(p, "%d\n", own); if (fclose(p)) ok = 0; } else ok = 0;
+        }
+        FILE *r = ok ? fopen(rec, "a") : NULL; int told = 0;
+        if (r) { told = fprintf(r, "state=restart\nprogram=%d\n", index) > 0; if (fclose(r)) told = 0; }
+        if (told) {
+            if (index == own) LOG("oe::ExecuteProgram(%d): the game restarts itself; the game ends now and the launcher starts it again", index);
+            else LOG("oe::ExecuteProgram(%d): the game starts program %d of the application; the game ends now and the launcher starts that program", index, index);
+            fflush(stdout); fflush(stderr);
+            _exit(0);
+        }
+        remove(path); if (*prev) remove(prev);   // nothing handed over: the game carries on, and its next start is a plain one
+    }
+    LOG("[RED] oe::ExecuteProgram(%d, %zu bytes of parameters): the host runs only this program; the game carries on", index, n);
 }
 HLE_FORCE("_ZN2nn2oe16DisableRecordingEv", "video recording switch; the host has no system recording", void, h_oe_DisableRec, void) {}
 // Silence the game's sound in system video captures (through am; FINAL FANTASY RESONANCE imports both): the host records nothing

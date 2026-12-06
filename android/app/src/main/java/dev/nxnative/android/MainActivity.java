@@ -1408,6 +1408,33 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
     }
 
+    // A game that restarted itself (ExitWatch: state=restart, the host's oe::ExecuteProgram of its own program) starts again from its card, as a tap on it would
+    private static final long RESTART_DELAY_MS = 600;   // the ended process's window and surface are gone first
+    // A game can also start another program of its application (program=<index>: Assassin's Creed The Ezio Collection's launcher starts Brotherhood as program 1,
+    // and Brotherhood goes back to it as program 0). That program is played from a card of the application that holds it (Edition: its dump folder has program 1),
+    // with the card's switch set to it, as the player would; of several such cards, the one played last (the one that just ended)
+    void restartGame(String titleId, String program) {
+        if (titleId == null) return;
+        long tid;
+        try { tid = Long.parseUnsignedLong(titleId.trim(), 16); } catch (NumberFormatException e) { return; }
+        int index = -1;
+        if (program != null) try { index = Integer.parseInt(program.trim()); } catch (NumberFormatException e) { index = -1; }
+        String app = String.format("%016X", tid & ~0xFFL);
+        if (index > Edition.MAX_PROGRAM) { android.util.Log.w("nxnative", titleId + " asked for program " + index + " of its application: this launcher starts programs 0 to " + Edition.MAX_PROGRAM + " only"); return; }
+        Game best = null;
+        for (Game g : Game.load(this)) {
+            if (!titleId.equalsIgnoreCase(g.titleId) && !app.equalsIgnoreCase(g.titleId)) continue;
+            if (index >= 1 && !Edition.programs(g).contains(index)) continue;   // program n only from a card whose dump holds it (PEANUTS: any n)
+            if (best == null || g.used > best.used) best = g;
+        }
+        if (best == null) { android.util.Log.w("nxnative", titleId + " asked for program " + index + ": no card of " + app + " holds it"); return; }
+        if (index >= 0 && app.equalsIgnoreCase(best.titleId) && Edition.offered(best)) Edition.select(this, best.titleId, index);
+        final Game g = best;
+        android.util.Log.i("nxnative", titleId + (index < 0 || String.format("%016X", tid).equalsIgnoreCase(String.format("%016X", (tid & ~0xFFL) | index))
+                ? " restarted itself: starting it again" : " started program " + index + " of " + app + ": starting it from " + g.gameDir));
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> { if (!isFinishing() && !isDestroyed()) launch(g); }, RESTART_DELAY_MS);
+    }
+
     void launch(Game card) {
         final Game asked = card;   // PEANUTS: the card as asked for, before its edition switch: what Play without mods starts again (modsNotReady)
         if (needAccess(new File(card.gameDir))) return;

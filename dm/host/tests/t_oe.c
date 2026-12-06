@@ -6,6 +6,7 @@
 #include HLE_OE_SOURCE
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 void dm_thread_native_wait(int entering) { (void)entering; } // queue-only test, without the guest scheduler
 uint64_t now_ns(void) { return 0; }
 void dm_audio_suspend(int on) { (void)on; }   // stubs for the bg item of DM_OE_SCRIPT (hle_audio.c / hle_os.c / hle_nvn.c)
@@ -57,6 +58,36 @@ static int child_burst(int kind) {
     int st; if (waitpid(p, &st, 0) != p) return 0;
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
+
+// ExecuteProgram, TryPopLaunchParameter and GetPreviousProgramIndex (program switching, Assassin's Creed The Ezio Collection): each case runs in a child, as each start of a
+// program is a process of its own there (the program ID and the previous program are read once per process). A temp folder per program, as the launcher makes them
+static char xp_root[512];
+static void xp_temp(char *b, size_t n, int index) { snprintf(b, n, "%s/temp/0100000000AB%04X", xp_root, index); }
+static void xp_env(int index, int record) {
+    char t[600]; xp_temp(t, sizeof t, index); mkdir(t, 0777); setenv("DM_TEMP", t, 1);
+    char id[32]; snprintf(id, sizeof id, "0100000000AB%04X", index); setenv("DM_PROGRAM_ID", id, 1);
+    if (record) { char r[600]; snprintf(r, sizeof r, "%s/exit_record.txt", xp_root); setenv("NX_EXIT_RECORD", r, 1); } else unsetenv("NX_EXIT_RECORD");
+}
+static int xp_child(int (*fn)(void)) {   // the child's exit status: fn's result, or what ExecuteProgram's _exit gave
+    fflush(stdout); pid_t p = fork(); if (p < 0) return -1;
+    if (!p) _exit(fn());
+    int st = 0; if (waitpid(p, &st, 0) != p || !WIFEXITED(st)) return -1;
+    return WEXITSTATUS(st);
+}
+static size_t xp_read(const char *path, char *b, size_t n) { FILE *f = fopen(path, "rb"); if (!f) return (size_t)-1; size_t k = fread(b, 1, n - 1, f); fclose(f); b[k] = 0; return k; }
+static int xp_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
+static const char XP_PARAM[] = "/launcher:off /gamesoundlanguage:es";
+static int xp_no_launcher(void) { xp_env(0, 0); h_oe_ExecProgram(0, XP_PARAM, sizeof XP_PARAM); return 7; }   // carries on: 7
+static int xp_restart(void) { xp_env(0, 1); h_oe_ExecProgram(0, XP_PARAM, sizeof XP_PARAM); return 7; }      // ends the process: 0
+static int xp_pop(void) {
+    xp_env(0, 0); char buf[64] = {0}; size_t out = 99;
+    int first = h_oe_PopLaunchParam(&out, buf, sizeof buf) == 1 && out == sizeof XP_PARAM && !memcmp(buf, XP_PARAM, sizeof XP_PARAM);
+    out = 99; int again = h_oe_PopLaunchParam(&out, buf, sizeof buf) == 0 && out == 0;
+    return first && again && h_oe_PrevProgram() == -1 ? 0 : 1;
+}
+static int xp_other(void) { xp_env(0, 1); h_oe_ExecProgram(1, "p", 1); return 7; }
+static int xp_prev(void) { xp_env(1, 0); return h_oe_PrevProgram() == 0 && h_oe_PrevProgram() == 0 ? 0 : 1; }
+
 int main(void) {
     unsetenv("DM_OE_SCRIPT"); reset();
     CHECK(h_oe_InactivityMode() == 0 && !h_oe_InactivityExtQ(), "inactivity extension starts disabled");
@@ -225,5 +256,32 @@ int main(void) {
     setenv("DM_LANG", "es-MX", 1); CHECK(h_oe_GetRegion() == 1, "es-MX is an American console");
     unsetenv("DM_LANG");
     { uint64_t v = h_oe_GetLang(); char c[9] = {0}; memcpy(c, &v, 8); CHECK(!strcmp(c, "en-US"), "no DM_LANG is en-US"); }
+    {
+        const char *tmp = getenv("TMPDIR"); snprintf(xp_root, sizeof xp_root, "%s/t_oe_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        int have = mkdtemp(xp_root) != NULL; char t[600], f[700], b[256];
+        if (have) { snprintf(t, sizeof t, "%s/temp", xp_root); have = mkdir(t, 0777) == 0; }
+        CHECK(have, "ExecuteProgram: a temp folder for the program switching cases");
+        if (have) {
+            xp_temp(t, sizeof t, 0); snprintf(f, sizeof f, "%s/launch_param.bin", t);
+            CHECK(xp_child(xp_no_launcher) == 7 && !xp_exists(f), "ExecuteProgram without a launcher that starts the game again (no NX_EXIT_RECORD): the game carries on, nothing kept");
+            CHECK(xp_child(xp_restart) == 0 && xp_read(f, b, sizeof b) == sizeof XP_PARAM && !memcmp(b, XP_PARAM, sizeof XP_PARAM),
+                  "ExecuteProgram of its own program: the process ends and the parameter is kept in its temp folder");
+            snprintf(f, sizeof f, "%s/exit_record.txt", xp_root);
+            CHECK(xp_read(f, b, sizeof b) != (size_t)-1 && !strcmp(b, "state=restart\nprogram=0\n"), "the exit record says restart, program 0");
+            remove(f);
+            snprintf(f, sizeof f, "%s/launch_param.bin", t);
+            CHECK(xp_child(xp_pop) == 0 && !xp_exists(f), "the next start pops the parameter once, then none; no previous program (-1)");
+            CHECK(xp_child(xp_other) == 0, "ExecuteProgram of program 1 from program 0: the process ends");
+            xp_temp(t, sizeof t, 1); snprintf(f, sizeof f, "%s/previous_program", t);
+            CHECK(xp_read(f, b, sizeof b) != (size_t)-1 && !strcmp(b, "0\n"), "program 1's temp folder (made beside program 0's) holds the previous program, 0");
+            snprintf(f, sizeof f, "%s/launch_param.bin", t);
+            CHECK(xp_read(f, b, sizeof b) == 1 && b[0] == 'p', "and program 1's parameter");
+            snprintf(f, sizeof f, "%s/exit_record.txt", xp_root);
+            CHECK(xp_read(f, b, sizeof b) != (size_t)-1 && !strcmp(b, "state=restart\nprogram=1\n"), "the exit record says program 1");
+            snprintf(f, sizeof f, "%s/previous_program", t);
+            CHECK(xp_child(xp_prev) == 0 && !xp_exists(f), "program 1 reads GetPreviousProgramIndex 0, the same twice, and the file is gone");
+            unsetenv("DM_TEMP"); unsetenv("DM_PROGRAM_ID"); unsetenv("NX_EXIT_RECORD");
+        }
+    }
     printf("== oe %d checks, %d failed ==\n", checks, fails); return fails != 0;
 }

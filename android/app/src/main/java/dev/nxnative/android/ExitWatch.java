@@ -262,6 +262,8 @@ final class ExitWatch {
         if (!ExitNotice.pending(rec)) return false;
         int pid = (int) num(rec.get("pid"));
         if (pid > 0 && alive(a, pid)) return true;   // still running
+        // The game ended to start a program of its application, itself again or another (the host's oe::ExecuteProgram, hle_oe.c): no notice, the launcher starts it
+        if ("restart".equals(rec.get("state"))) { shown(a); a.restartGame(rec.get("title"), rec.get("program")); return false; }   // program=<n>, the program it asked for (hle_oe.c)
         // Gone: Android writes its exit info as the process dies; a run the app did not see end waits for it up to about 6 s, then is told without it
         boolean wait = waits++ < 3;
         End end = end(a, rec, wait);
