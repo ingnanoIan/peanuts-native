@@ -644,6 +644,13 @@ Games read this count as a position in their own command memory and size their h
 
 ## NVN entry points
 
+### An event's memory pool and offset
+
+- **Symptom:** `[RED] NVN unimplemented function called: nvnEventGetMemoryPool` (and `nvnEventGetMemoryOffset`) right after an event is initialized, then a null-pointer crash at start.
+- **Cause:** the event kept only its value's address; the getters were unimplemented and the stub returned 0, which the game used as the pool.
+- **Fix:** `ev_t` keeps the pool and offset `nvnEventInitialize` was given (from its builder), and the two getters return them, as `nvnEventBuilderGetMemoryPool` / `GetMemoryOffset` already did for the builder.
+- **Found on:** Assassin's Creed Revelations (The Ezio Collection, program 2, `0100670014482002`, 1.3.0), at start.
+
 ### Integer sampler border colours
 
 - **Symptom:** `[RED] NVN unimplemented function called: nvnSamplerBuilderSetBorderColorui` during renderer initialization.
