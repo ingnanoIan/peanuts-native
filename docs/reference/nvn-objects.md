@@ -304,6 +304,14 @@ Games read this count as a position in their own command memory and size their h
 - **Found on:** [FINAL FANTASY X/X-2 HD Remaster](../../dm/games/0100BC300CB48000/README.md), launcher-to-X-2 handoff.
 - **Check:** `t_queue_origin` tests independent state, switching back, finalization and address reuse with a poisoned old program pointer, alongside its real GPU culling tests.
 
+### A finalized program outlives the submissions that name it (Android)
+
+- **Symptom:** a crash (SIGSEGV) in `nvn_ctl_lens` on the Vulkan replay's worker thread, reading a stage's control section through a program the game had just finalized; on Assassin's Creed The Ezio Collection at the end of a gameplay section, when the game tears down that section's programs.
+- **Cause:** `nvnProgramFinalize` queued the forget job (`mtl_prog_forget`, `J_PROG_FORGET`) and returned at once. The `NVNprogram` is the game's memory, which it may free or reuse from that moment, while submissions queued before the finalize still name the program (`p_bind_program`) and the worker reads its stages when it replays them (`vka_prog_shaders`, `prog_key`).
+- **Fix:** `vka_worker.c` `mtl_prog_forget` waits until the worker is past the forget job, so every earlier submission has been replayed before the game gets its memory back. The wait is bounded (2 s, `[RED]` when it runs out), so a worker parked on something only the game can release cannot hold the game.
+- **Found on:** Assassin's Creed II (The Ezio Collection, `0100670014482000`, 1.3.0), the end of a gameplay section.
+- **Check:** Galaxy S26 Ultra, Turnip: the same section ends without the crash, in several runs; no `[RED] program … finalized while the replay worker was still … behind it` line.
+
 ### Fence syncs recorded in command buffers
 
 - **Symptom:** `nvnCommandBufferFenceSync` unimplemented, every `SyncWait` timed out at once.

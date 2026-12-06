@@ -397,7 +397,23 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
 void mtl_queue_activate(uint64_t serial) { if (up()) g_pend_serial = serial; else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_activate(serial); vka_fp_back(f); } }
 void mtl_set_queue_origin_lower_left(int on) { if (up()) g_pend_origin = on != 0; else vka_rp_set_queue_origin(on); }
 void mtl_queue_forget(uint64_t serial) { if (up()) { job_t j = {J_FORGET}; j.serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_forget(serial); vka_fp_back(f); } }
-void mtl_prog_forget(const prog_t *p) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); } }
+// A finalized program's NVNprogram is the game's memory, which it may free or reuse as soon as nvnProgramFinalize returns, while submissions queued before
+// it still name the program (p_bind_program.prog) and the worker reads its stages when it replays them (vka_prog_shaders, prog_key). The finalize therefore returns only
+// once the worker is past the forget job, so every earlier submission has been replayed. Assassin's Creed The Ezio Collection crashed in nvn_ctl_lens at the end of a
+// gameplay section (a stage control pointer read from a freed program). Bounded wait: a worker parked on something only the game can release cannot hold the game forever
+enum { PROG_FORGET_WAIT_MS = 2000 };
+void mtl_prog_forget(const prog_t *p) {
+    if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); return; }
+    job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j);
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += PROG_FORGET_WAIT_MS / 1000; until.tv_nsec += (long)(PROG_FORGET_WAIT_MS % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&g_mu);
+    uint64_t mine = g_qin; int late = 0;   // the forget job is the last one queued (the host submits under its own lock)
+    while (g_qout < mine && !late) late = pthread_cond_timedwait(&g_cv, &g_mu, &until) != 0;
+    pthread_mutex_unlock(&g_mu);
+    if (late) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("program %p finalized while the replay worker was still %d ms behind it: its earlier draws may read freed memory", (const void *)p, PROG_FORGET_WAIT_MS); }
+}
 void mtl_sub_begin(void) {
     if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_sub_begin(0); vka_fp_back(f); return; }   // PEANUTS: inline reserves at commit
     g_in_sub = 1; g_cur.nh = 0;
