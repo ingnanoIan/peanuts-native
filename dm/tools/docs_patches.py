@@ -186,6 +186,9 @@ SWITCH_BINDING = [
      'why': 'a loss of detail chosen for a game that does not fit a device otherwise'}),
     ('occlusion_split_pass', 'on', {'what': 'split Qualcomm depth passes after counted occlusion queries', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
      'why': 'separate passes restore disappearing cave geometry on Qualcomm 891.14. The exact interaction between the queries and the depth attachment remains open'}),
+    # the audio renderer's catch-up frames (The Ezio Collection's Brotherhood and Revelations)
+    ('audren_catchup', 'off', {'what': "no catch-up frame or wait for the next one on the audio renderer's updates", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
+     'why': "the console's renderer runs by its own clock whatever the game updates; a default for every game once the games the catch-up frames and the wait were made for are measured without them"}),
     ('event_wait', 'off', {'what': 'GPU event and sync waits across queues passed on the Vulkan replay', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': 'parked waits cost this game a third of its frame rate and lose the device on Turnip V39; waits that cost no extra submissions would let every game keep them'}),
     ('image_raw32', '', {'what': 'integer-class shader images over 4-byte textures viewed as raw R32', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS

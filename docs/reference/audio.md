@@ -117,6 +117,14 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md).
 - **Check:** `make -C dm/host/tests GAME=<id> audren-work` checks independently obtained Horizon sizing fixtures, both public parameter layouts, uninitialized padding, unsupported revisions, nested opens, undersized buffers, failure cleanup, caller-owned storage and close lifetime. The sizing implementation also matched 360 seeded parameter sets executed through Horizon's original machine code across REV1–REV15. The game note records the original-heap reproduction and audio check.
 
+### Catch-up frames and the wait for the next frame, per game (`audren_catchup`)
+
+- **Symptom:** a game at about half speed while its sound thread runs, and Bink videos with several audio tracks at 10 fps instead of 30, their voices sounding about one frame in twelve (Revelations' `Previously_On.bk2`: 997 of 12,000 rendered frames); videos with one track are fine.
+- **Cause:** when an update finds no frame rendered since the one before, `AudioRenderSystem::Update`'s takeover waits up to 15 ms for the render thread's next frame (`DM_AUDREN_WAIT`) and renders a catch-up frame when none came. The console's renderer runs by its own 5 ms timer, and such an update moves nothing there. A sound thread that updates faster than 5 ms paid for both on every update: the wait slowed the game, and each catch-up frame filled the queue the render thread plays from, so the video's voices starved.
+- **Fix:** the profile key `audren_catchup` (`game.py`, the runtime profile's `audren_catchup`): `off` renders no catch-up frame and does not wait, as on the console. `on`, the default, keeps both for every other game. `DM_AUDREN_CATCHUP` / `DM_AUDREN_WAIT` override the profile; the log's `audren: catch-up frames …, waiting for the next frame … (profile audren_catchup …)` says which applies.
+- **Found on:** Assassin's Creed Brotherhood and Revelations (The Ezio Collection, `0100670014482001` / `0100670014482002`, 1.3.0).
+- **Check:** `DM_AUDREN_CATCHUP=0` on both: `Previously_On.bk2` at 30 fps with 6,001 of 12,000 rendered frames sounding, gameplay at full speed; `test_game_profile` (`AudrenCatchup`) for the key.
+
 ## Command lists by SDK
 
 ### Incomplete startup lists must not select the command layout

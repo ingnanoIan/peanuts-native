@@ -3,6 +3,7 @@
 # scene_arg (a 3D scene choice passed as game arguments) takes <name> <scale | -> <arguments> <label>;
 # the low-RAM keys (low_ram_place_part_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb: Android, devices of 12 GB or less) take MiB in their ranges and generate 0 when unset;
 # low_ram_app_pool_mb from 1024 MiB to below the profile's app_pool; rt_pool (a render target pool's movz, loader.c) takes a checked word and needs render_cfg and a low-RAM key
+# audren_catchup (the CPU audio renderer's catch-up frames, hle_audren.c audren_switch) takes on or off and generates 1 when unset
 from pathlib import Path
 import os
 import subprocess
@@ -308,6 +309,30 @@ class OptionGroups(unittest.TestCase):   # PEANUTS: option_group rows and group=
                 rc, out = header(rows)
                 self.assertNotEqual(rc, 0)
                 self.assertIn(msg, out)
+
+
+class AudrenCatchup(unittest.TestCase):
+    def macro(self, rows):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ID).mkdir()
+            (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
+            r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            h = (Path(d, ID) / 'game.h').read_text()
+        return [ln for ln in h.splitlines() if 'AUDREN_CATCHUP' in ln]
+
+    def test_unset_is_on(self):
+        self.assertEqual(self.macro(''), ['#define DM_GAME_AUDREN_CATCHUP 1'])
+
+    def test_on_and_off(self):
+        self.assertEqual(self.macro('audren_catchup\ton\n'), ['#define DM_GAME_AUDREN_CATCHUP 1'])
+        self.assertEqual(self.macro('audren_catchup\toff\n'), ['#define DM_GAME_AUDREN_CATCHUP 0'])
+
+    def test_rejected(self):
+        for rows in ('audren_catchup\t0\n', 'audren_catchup\tyes\n', 'audren_catchup\tOff\n'):
+            rc, out = header(rows)
+            self.assertNotEqual(rc, 0, rows)
+            self.assertIn('audren_catchup must be on or off', out, rows)
 
 
 if __name__ == '__main__':

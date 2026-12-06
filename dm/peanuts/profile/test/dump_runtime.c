@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         for (unsigned k = 0; k < p->res_levels[i].nl && k < 12; k++) printf(",%llu:%u", (unsigned long long)p->res_levels[i].l[k].off, p->res_levels[i].l[k].len);
         printf("\n");
     }
-    printf("event_wait=%d\n", (int)p->event_wait); printf("occlusion_split_pass=%d\n", (int)p->occlusion_split_pass);
+    printf("event_wait=%d\n", (int)p->event_wait); printf("audren_catchup=%d\n", (int)p->audren_catchup); printf("occlusion_split_pass=%d\n", (int)p->occlusion_split_pass);
     printf("low_ram_place_part_mb=%d\n", (int)p->low_ram_place_part_mb); printf("low_ram_img_cache_max_mb=%d\n", (int)p->low_ram_img_cache_max_mb);
     printf("low_ram_app_pool_mb=%d\n", (int)p->low_ram_app_pool_mb); printf("render_default_out=%s\n", p->render_default_out);
     printf("place_join_mb=%d\n", (int)p->place_join_mb);
