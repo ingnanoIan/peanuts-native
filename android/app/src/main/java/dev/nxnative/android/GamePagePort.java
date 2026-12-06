@@ -42,6 +42,15 @@ public final class GamePagePort {
         f.top = a::gameSettingsTop;
         if (f.missing == null) f.play = () -> a.launch(g);
         f.edition = Edition.offered(g) && Edition.on(a, g.titleId);
+        // a card whose dump holds the collection's other games (not a Switch 2 Edition): a button for each, program 0 first
+        java.util.List<Integer> progs = Edition.programs(g);
+        if (!progs.isEmpty() && !"Switch 2 Edition".equals(Edition.label(g, progs.get(0)))) {
+            java.util.List<Integer> all = new java.util.ArrayList<>(); all.add(0); all.addAll(progs);
+            f.programs = new String[all.size()];
+            for (int i = 0; i < all.size(); i++) f.programs[i] = Edition.label(g, all.get(i));
+            f.picked = Math.max(0, all.indexOf(Edition.chosen(a, g)));
+            f.pick = i -> { Edition.select(a, g.titleId, all.get(i)); again.run(); };
+        }
         f.built = g.packDir != null && new File(g.packDir, "pack.tsv").isFile();
         if (f.missing == null) {
             java.util.List<Recommend.State> st = Prefs.recStates(a, g.titleId);

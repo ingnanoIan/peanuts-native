@@ -197,6 +197,14 @@
 - The desktop packer checks the package's `_absent.tsv`. The launcher computes the exclusions from the split map. Both pass their validated exclusions through [pixel shader pair expansion](shaders.md#other-versions-pixel-shaders-return-during-android-translation). <!-- PEANUTS -->
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#builds).
 
+### An application with several games as its programs (Android)
+
+- **Symptom:** a card of Assassin's Creed The Ezio Collection offers one "Switch 2 Edition" switch, which starts Brotherhood; Revelations cannot be started at all, though the APK has its profile and its pack is in place.
+- **Cause:** the game page's switch (`Edition`) knew program 1 only, as a Switch 2 Edition's: one boolean per application (`edition_program1`). The Ezio Collection holds three games as programs 0, 1 and 2 of one application (its menu with Assassin's Creed II, Brotherhood, Revelations), each with its own profile and pack and one save.
+- **Fix:** `Edition.programs` lists the programs 1 to `MAX_PROGRAM` (3) of the card's dump that the APK has a profile for, and the switch holds a program index (`edition_program`; `edition_program1` still reads as program 1). A program whose ID keeps the Switch platform byte (`01…`) is another game of the collection, named by its profile: the settings list has a row for each and Peanuts' game page a button for each, program 0 first under the card's own name. A Switch 2 Edition's program 1 (`04…`) keeps its one "Switch 2 Edition" row.
+- **Found on:** Assassin's Creed The Ezio Collection (`0100670014482000`, 1.3.0).
+- **Check:** `test_android_dumpmeta` (the Switch 2 Edition cases unchanged); on the phone, the three games from one card.
+
 ### The phone's shaders step fails on a shader that does not build on the Mac either
 
 - **Symptom:** the shaders step of Prepare stops with `[RED] 1 of 11604 shaders did not build: no library written (DMSH_VK_REQUIRE_ALL)` after a `[RED] translation failed: 1 shaders, e.g. <key>` line; Retry translates that shader again and stops the same way. A Mac build of the same version writes the library and logs `[RED] delta check: <key>: not in the library (translation failed: …), the manifest has -`.

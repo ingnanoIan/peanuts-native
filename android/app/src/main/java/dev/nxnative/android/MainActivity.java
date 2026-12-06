@@ -1414,8 +1414,9 @@ public final class MainActivity extends Activity {
         if (Edition.on(this, card.titleId) && Edition.offered(card)) {   // the card's edition switch: program 1 of its set, as a game of its own (Edition.forPlay)
             Game e = Edition.forPlay(this, card);
             if (e == null) {
-                Ui.explain(this, "No pack for the Switch 2 Edition yet", Edition.name(card) + " needs its own pack (its own code and shaders). Prepare it on a computer with "
-                        + "scripts/pack_android.py --program 1 and put it in the app's packs/" + Edition.program1(new File(card.gameDir)) + ", or switch the edition back on the game's page.",
+                int pn = Edition.chosen(this, card);   // the picked program, not only 1
+                Ui.explain(this, "No pack for " + Edition.name(card, pn) + " yet", Edition.name(card, pn) + " needs its own pack (its own code and shaders). Prepare it on a computer with "
+                        + "scripts/pack_android.py --program " + pn + " and put it in the app's packs/" + Edition.programId(new File(card.gameDir), pn) + ", or switch it back off on the game's page.",
                         "Game: " + card.gameDir).setPositiveButton("OK", null).show();
                 return;
             }

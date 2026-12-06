@@ -122,11 +122,19 @@ final class GameSettings {
         if (missing != null) Ui.add(content, Ui.small(a, missing), 12);
         if (Edition.offered(g)) {   // a set with a Switch 2 Edition (program 1) whose profile this APK has: which one Play starts (Edition); one save for both
             LinearLayout ed = Ui.add(content, Ui.listCard(a), 12);
-            boolean on = Edition.on(a, id);
-            Ui.Setting s = new Ui.Setting(a, "🎮", "Switch 2 Edition", null)
-                    .value(on ? "Play starts the Switch 2 Edition (its own pack). Same save as the Switch game." : "Play starts the Switch game. Turn on for the Switch 2 Edition; the save is shared.")
-                    .toggle(a, on, (b, x) -> { Edition.set(a, id, x); again.run(); });
-            ed.addView(s.view);
+            // one row per program past 0 (Assassin's Creed The Ezio Collection: Brotherhood is 1, Revelations 2); turning one on turns the others off, all off = program 0
+            int picked = Edition.chosen(a, g);
+            for (int n : Edition.programs(g)) {
+                boolean on = picked == n;
+                String ename = Edition.label(g, n);
+                boolean s2 = "Switch 2 Edition".equals(ename);
+                final int prog = n;
+                Ui.Setting s = new Ui.Setting(a, "🎮", ename, null)
+                        .value(s2 ? (on ? "Play starts the Switch 2 Edition (its own pack). Same save as the Switch game." : "Play starts the Switch game. Turn on for the Switch 2 Edition; the save is shared.")
+                                : (on ? "Play starts " + ename + " (its own pack). Same save as the collection." : "Turn on to play " + ename + "; the save is shared."))
+                        .toggle(a, on, (b, x) -> { Edition.select(a, id, x ? prog : 0); again.run(); });
+                ed.addView(s.view);
+            }
         }
         shaderUpdateCard(a, content, g);
         if (!tab.equals(PERFORMANCE) && !tab.equals(GAME)) { a.gameTab(content, g, tab.equals(SAVES)); return; }

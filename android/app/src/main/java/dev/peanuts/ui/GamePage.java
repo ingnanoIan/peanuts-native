@@ -61,6 +61,9 @@ public final class GamePage {
         public String titleId, name, gameDir, packDir, missing, savesLine;
         public Runnable again, close, top, play;
         public boolean edition, built;
+        public String[] programs;   // the games Play can start from this card (program 0 first: Assassin's Creed The Ezio Collection's II, Brotherhood, Revelations), null: one game
+        public int picked;          // the index in programs that Play starts
+        public java.util.function.IntConsumer pick;   // picks one (then the page is built again)
         public Boolean recommended;   // null: no recommendation for this device
         public LinearLayout performance, saves, storage;   // upstream's page with every section, its Saves and Storage tabs (when their area shows)
         public java.util.function.Consumer<Meta> meta;
@@ -68,6 +71,23 @@ public final class GamePage {
          *  list: its page has Build, Files and Help only */
         public GameSheet sheet;
         public boolean scanned;
+    }
+
+    /**
+     * One button per game Play can start from this card (Assassin's Creed The Ezio Collection: II, Brotherhood, Revelations, each its own program with its own
+     * pack, one save): the picked one tinted with a check, a tap picks another and builds the page again
+     */
+    static LinearLayout programPicker(Activity a, Facts f) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        PUi.add(box, PUi.small(a, "Game Play starts (one save for all)"), 0);
+        for (int i = 0; i < f.programs.length; i++) {
+            final int n = i;
+            boolean on = i == f.picked;
+            Button b = PUi.button(a, (on ? "✓ " : "") + f.programs[i], on ? PUi.Kind.TONAL : PUi.Kind.SOFT, v -> { if (n != f.picked && f.pick != null) f.pick.accept(n); });
+            PUi.add(box, b, 6, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(a, 48)));
+        }
+        return box;
     }
 
     /** The game's icon, version and publisher, once read (any may be null) */
@@ -240,7 +260,7 @@ public final class GamePage {
         facts.addView(publisher, pl);
         facts.setVisibility(View.GONE);
         PUi.add(col, facts, 6);
-        if (f.edition) {
+        if (f.edition && f.programs == null) {
             TextView ed = PUi.chip(a, "Switch 2 Edition");
             ed.setSingleLine(true);
             PUi.add(col, ed, 6, PUi.wrap());
@@ -249,6 +269,7 @@ public final class GamePage {
         if (played != null) PUi.add(col, PUi.small(a, played), 6);
         head.addView(col, PUi.weight());
         PUi.add(p, head, 8);
+        if (f.programs != null) PUi.add(p, programPicker(a, f), 12);   // which game of the collection Play starts
         View pb = f.play == null ? primaryButton(a, f) : null;
         if (f.play != null) {
             Button b = playButton(a, f);
@@ -347,11 +368,12 @@ public final class GamePage {
         facts.addView(publisher, pl);
         PUi.add(side, facts, 6);
         facts.setVisibility(View.GONE);
-        if (f.edition) {
+        if (f.edition && f.programs == null) {
             TextView ed = PUi.chip(a, "Switch 2 Edition");
             ed.setSingleLine(true);
             PUi.add(side, ed, 6, PUi.wrap());
         }
+        if (f.programs != null) PUi.add(side, programPicker(a, f), 10);   // which game of the collection Play starts
         CharSequence played = dev.peanuts.launch.PlayTime.line(a, f.titleId);
         if (played != null) {
             TextView pt = PUi.small(a, played);
